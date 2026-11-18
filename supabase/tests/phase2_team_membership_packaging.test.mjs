@@ -40,7 +40,8 @@ test("tokens stored as hash only", () => {
     migration,
     /digest\(convert_to\(p_token, 'UTF8'\), 'sha256'\)/,
   );
-  assert.match(migration, /public\.gen_random_bytes\(32\)/);
+  assert.match(migration, /extensions\.gen_random_bytes\(32\)/);
+  assert.match(migration, /extensions\.digest\(/);
   assert.doesNotMatch(migration, /raw_token text/);
 });
 

@@ -14,7 +14,8 @@
 -- Identity invariant (verified against existing RLS):
 --   public.agents.id is the auth user id; auth.uid() = agents.id for the caller.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Supabase hosts pgcrypto in the extensions schema (not public).
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
 -- ---------------------------------------------------------------------------
 -- Tables
@@ -213,9 +214,9 @@ CREATE OR REPLACE FUNCTION public._team_hash_token(p_token text)
 RETURNS bytea
 LANGUAGE sql
 IMMUTABLE
-SET search_path = public
+SET search_path = public, extensions
 AS $$
-  SELECT public.digest(convert_to(p_token, 'UTF8'), 'sha256');
+  SELECT extensions.digest(convert_to(p_token, 'UTF8'), 'sha256');
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -267,7 +268,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
   v_installer uuid := public._team_require_auth_uid();
@@ -287,7 +288,7 @@ BEGIN
     PERFORM public._team_assert_eligible_invitee(p_invitee_agent_id);
   END IF;
 
-  v_token := encode(public.gen_random_bytes(32), 'hex');
+  v_token := encode(extensions.gen_random_bytes(32), 'hex');
   v_hash := public._team_hash_token(v_token);
   v_exp := now() + make_interval(hours => v_hours);
 
