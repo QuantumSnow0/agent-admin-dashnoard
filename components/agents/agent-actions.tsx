@@ -140,6 +140,60 @@ export function AgentActions({ agent }: AgentActionsProps) {
     }
   };
 
+  const handleAssignInstaller = async () => {
+    if (loading) return;
+    const installerId = window
+      .prompt(
+        "Assign this agent to an installer.\nPaste the installer agent UUID:",
+      )
+      ?.trim();
+    if (!installerId) return;
+
+    setActionLoading("assign_installer");
+    setLoading(true);
+    try {
+      const post = async (forceTransfer: boolean) => {
+        const res = await fetch(
+          `/api/admin/agents/${agent.id}/assign-installer`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ installerId, forceTransfer }),
+          },
+        );
+        const data = (await res.json()) as {
+          error?: string;
+          notified?: boolean;
+          transferred?: boolean;
+        };
+        return { res, data };
+      };
+
+      let { res, data } = await post(false);
+      if (res.status === 409 && data.error?.includes("AGENT_ALREADY_ON_TEAM")) {
+        const ok = window.confirm(
+          "This agent already has an active installer. Force transfer to the new installer?\n\nHistorical lead attribution will stay with the previous responsible installer.",
+        );
+        if (!ok) return;
+        ({ res, data } = await post(true));
+      }
+      if (!res.ok) {
+        throw new Error(data.error ?? "Assignment failed");
+      }
+      alert(
+        data.notified
+          ? "Assigned. Agent was notified."
+          : "Assigned. Notification could not be sent — assignment still succeeded.",
+      );
+      router.refresh();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Could not assign installer");
+    } finally {
+      setLoading(false);
+      setActionLoading(null);
+    }
+  };
+
   const handleAirtelConnect = async (opened: boolean) => {
     setActionLoading(opened ? "connect_open" : "connect_clear");
     setLoading(true);
@@ -307,14 +361,26 @@ export function AgentActions({ agent }: AgentActionsProps) {
             {actionLoading === "mark_non_installer" ? "Saving…" : "Mark as non-installer"}
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem
-            onClick={() => void handleInstaller(true)}
-            disabled={loading}
-            className="text-gray-800 focus:text-gray-800"
-          >
-            <Wrench className="mr-2 h-4 w-4" />
-            {actionLoading === "mark_installer" ? "Saving…" : "Mark as installer"}
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuItem
+              onClick={() => void handleInstaller(true)}
+              disabled={loading}
+              className="text-gray-800 focus:text-gray-800"
+            >
+              <Wrench className="mr-2 h-4 w-4" />
+              {actionLoading === "mark_installer" ? "Saving…" : "Mark as installer"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => void handleAssignInstaller()}
+              disabled={loading}
+              className="text-gray-800 focus:text-gray-800"
+            >
+              <User className="mr-2 h-4 w-4" />
+              {actionLoading === "assign_installer"
+                ? "Assigning…"
+                : "Assign to installer…"}
+            </DropdownMenuItem>
+          </>
         )}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs font-normal text-gray-500">
