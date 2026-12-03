@@ -157,6 +157,8 @@ export default async function RegistrationsPage({ searchParams }: RegistrationsP
     columnsAvailable = false;
     newRegistrationRows = (fallback.data ?? []).map((row) => ({
       ...row,
+      is_admin: null,
+      is_super_admin: null,
       requested_is_installer: null,
       pending_role_change_is_installer: null,
       pending_role_change_at: null,

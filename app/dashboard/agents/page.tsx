@@ -298,10 +298,19 @@ export default async function AgentsPage({ searchParams }: AgentsPageProps) {
     if (regTypeFilter === "existing") fallbackQuery = fallbackQuery.eq("status", "approved");
     if (dateFrom) fallbackQuery = fallbackQuery.gte("created_at", `${dateFrom}T00:00:00.000Z`);
     if (dateTo) fallbackQuery = fallbackQuery.lte("created_at", `${dateTo}T23:59:59.999Z`);
-    ({ data: agentsList, count: filteredCount } = await fallbackQuery.range(
-      rangeFrom,
-      rangeTo,
-    ));
+    const fallback = await fallbackQuery.range(rangeFrom, rangeTo);
+    agentsList = (fallback.data ?? []).map((row) => ({
+      ...row,
+      is_admin: null,
+      is_super_admin: null,
+      requested_is_installer: null,
+      pending_role_change_is_installer: null,
+      pending_role_change_at: null,
+      work_role_onboarding_at: null,
+      work_role_confirmed_at: null,
+      work_role_confirmation_source: null,
+    }));
+    filteredCount = fallback.count;
   }
 
   const pageAgentIds = (agentsList ?? []).map((row) => row.id);

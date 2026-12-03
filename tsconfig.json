@@ -30,5 +30,11 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "supabase/functions", "tools"]
+  "exclude": [
+    "node_modules",
+    "supabase/functions",
+    "supabase/rollback",
+    "supabase/.tmp-lead-outcome-new",
+    "tools"
+  ]
 }
