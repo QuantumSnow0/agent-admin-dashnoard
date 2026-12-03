@@ -18,7 +18,7 @@ export function AgentsBackLink() {
       className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900"
     >
       <ChevronLeft className="h-4 w-4" />
-      Agents
+      Users
     </Link>
   );
 }

@@ -8,8 +8,13 @@ import {
   buildLeadOfferExpoPushPayload,
   buildLeadOfferPushCopy,
 } from "../_shared/dispatch/lead-offer-push-payload.ts";
+import {
+  buildTeamLeadExpoPushPayload,
+  LEAD_TEAM_ASSIGNED_TYPE,
+} from "../_shared/dispatch/team-lead-push-payload.ts";
 
 const EXPO_PUSH_API_URL = "https://exp.host/--/api/v2/push/send";
+/** Must match app ANDROID_LEAD_OFFER_CHANNEL_ID / leadAlertConfig. */
 const LEAD_OFFER_CHANNEL_ID = "wam_lead_offers_v9";
 
 type ExpoTicket = {
@@ -114,12 +119,39 @@ Deno.serve(async (req) => {
     }
 
     const isLeadOffer = notification.type === "LEAD_OFFER";
+    const isTeamLeadAssigned = notification.type === LEAD_TEAM_ASSIGNED_TYPE;
     const metadata = (notification.metadata ?? {}) as Record<string, unknown>;
 
     const pushNotifications = await Promise.all(
       deviceTokens.map(async (dt) => {
         const leadSound =
           dt.device_type === "ios" ? "lead_push_alert.wav" : "lead_push_alert";
+
+        // Team direct-assign: same inbound lead channel + sound as LEAD_OFFER.
+        if (isTeamLeadAssigned) {
+          const leadId = notification.related_id
+            ? String(notification.related_id)
+            : typeof metadata.leadId === "string"
+              ? metadata.leadId
+              : "";
+          return buildTeamLeadExpoPushPayload({
+            token: dt.token,
+            deviceType: dt.device_type,
+            notificationId,
+            leadId,
+            title: String(notification.title ?? "New Team Lead"),
+            message: String(
+              notification.message ??
+                "A team agent submitted a customer lead assigned to you.",
+            ),
+            leadOfferChannelId: LEAD_OFFER_CHANNEL_ID,
+            leadSound,
+            submitterAgentId:
+              typeof metadata.submitted_by_agent_id === "string"
+                ? metadata.submitted_by_agent_id
+                : undefined,
+          });
+        }
 
         if (!isLeadOffer) {
           const actionUrl =

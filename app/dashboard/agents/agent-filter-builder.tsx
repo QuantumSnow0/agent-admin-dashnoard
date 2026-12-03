@@ -159,6 +159,34 @@ export function AgentFilterBuilder({
           </Button>
         </div>
       </div>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-muted-foreground">Registration date</span>
+        <input
+          type="date"
+          value={searchParams.get("from") ?? ""}
+          className="h-9 rounded-md border bg-background px-2 text-sm"
+          onChange={(event) => {
+            const params = new URLSearchParams(searchParams.toString());
+            if (event.target.value) params.set("from", event.target.value);
+            else params.delete("from");
+            navigate(params);
+          }}
+          aria-label="Registered from"
+        />
+        <span className="text-muted-foreground">to</span>
+        <input
+          type="date"
+          value={searchParams.get("to") ?? ""}
+          className="h-9 rounded-md border bg-background px-2 text-sm"
+          onChange={(event) => {
+            const params = new URLSearchParams(searchParams.toString());
+            if (event.target.value) params.set("to", event.target.value);
+            else params.delete("to");
+            navigate(params);
+          }}
+          aria-label="Registered to"
+        />
+      </div>
 
       {chips.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">

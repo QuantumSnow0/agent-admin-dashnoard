@@ -34,3 +34,6 @@ export const TERMINAL_LEAD_STATUSES = [
 ] as const;
 
 export const NOTIFICATION_TYPE_LEAD_OFFER = "LEAD_OFFER";
+
+/** Flat commission when an inbound lead is marked installed (agent SR/IMEI proof). */
+export const LEAD_INSTALL_COMMISSION_KES = 200;

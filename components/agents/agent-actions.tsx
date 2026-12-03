@@ -45,6 +45,9 @@ interface AgentActionsProps {
     airtel_connect_opened?: boolean;
     lead_dispatch_scope?: string;
     is_installer?: boolean;
+    requested_is_installer?: boolean | null;
+    pending_role_change_is_installer?: boolean | null;
+    work_role_confirmed_at?: string | null;
   };
 }
 
@@ -54,6 +57,7 @@ export function AgentActions({ agent }: AgentActionsProps) {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [scope, setScope] = useState(agent.lead_dispatch_scope ?? "none");
   const [installer, setInstaller] = useState(agent.is_installer !== false);
+  const roleOfficial = Boolean(agent.work_role_confirmed_at);
 
   const handleStatusChange = async (newStatus: string) => {
     setActionLoading(newStatus);
@@ -118,26 +122,45 @@ export function AgentActions({ agent }: AgentActionsProps) {
     }
   };
 
-  const handleInstaller = async (next: boolean) => {
-    if (next === installer || loading) return;
-    setActionLoading(next ? "mark_installer" : "mark_non_installer");
+  const handleReview = async (
+    action: string,
+    nextInstaller?: boolean,
+    loadingKey = action,
+  ) => {
+    if (loading) return;
+    setActionLoading(loadingKey);
     setLoading(true);
     try {
-      const res = await fetch(`/api/admin/agents/${agent.id}/installer`, {
+      const res = await fetch(`/api/admin/agents/${agent.id}/review`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ installer: next }),
+        body: JSON.stringify({
+          action,
+          ...(typeof nextInstaller === "boolean"
+            ? { is_installer: nextInstaller }
+            : {}),
+        }),
       });
       const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Failed to update installer status");
-      setInstaller(next);
+      if (!res.ok) throw new Error(data.error ?? "Update failed");
+      if (typeof nextInstaller === "boolean") setInstaller(nextInstaller);
       router.refresh();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Could not update installer status");
+      alert(err instanceof Error ? err.message : "Could not update user");
     } finally {
       setLoading(false);
       setActionLoading(null);
     }
+  };
+
+  const handleInstaller = async (next: boolean) => {
+    if (loading) return;
+    if (roleOfficial && next === installer) return;
+    await handleReview(
+      "change_role",
+      next,
+      next ? "mark_installer" : "mark_non_installer",
+    );
   };
 
   const handleAssignInstaller = async () => {
@@ -259,7 +282,7 @@ export function AgentActions({ agent }: AgentActionsProps) {
               className="text-red-700 focus:text-red-700"
             >
               <Ban className="mr-2 h-4 w-4" />
-              Ban Agent
+              Ban User
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => handleStatusChange("pending")}
@@ -301,6 +324,18 @@ export function AgentActions({ agent }: AgentActionsProps) {
   };
 
   const connectOpened = agent.airtel_connect_opened === true;
+  const pendingRoleChange =
+    typeof agent.pending_role_change_is_installer === "boolean"
+      ? agent.pending_role_change_is_installer
+      : !roleOfficial && typeof agent.requested_is_installer === "boolean"
+        ? agent.requested_is_installer
+        : null;
+  const requestedRoleLabel =
+    pendingRoleChange == null
+      ? null
+      : pendingRoleChange
+        ? "Installer"
+        : "Agent";
 
   return (
     <DropdownMenu>
@@ -349,37 +384,102 @@ export function AgentActions({ agent }: AgentActionsProps) {
         </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs font-normal text-gray-500">
-          Installer
+          Role
         </DropdownMenuLabel>
-        {installer ? (
-          <DropdownMenuItem
-            onClick={() => void handleInstaller(false)}
-            disabled={loading}
-            className="text-gray-800 focus:text-gray-800"
-          >
-            <Wrench className="mr-2 h-4 w-4" />
-            {actionLoading === "mark_non_installer" ? "Saving…" : "Mark as non-installer"}
-          </DropdownMenuItem>
+        {pendingRoleChange != null && agent.status === "approved" ? (
+          <>
+            <DropdownMenuItem asChild>
+              <Link
+                href={`/dashboard/agents/${agent.id}#work-role`}
+                className="flex cursor-pointer items-center text-gray-800"
+              >
+                <Wrench className="mr-2 h-4 w-4" />
+                Review role change request
+              </Link>
+            </DropdownMenuItem>
+            <div className="px-2 py-1 text-xs text-gray-500">
+              Requested role: {requestedRoleLabel}
+            </div>
+            <DropdownMenuItem
+              onClick={() =>
+                void handleReview(
+                  "approve_role_change",
+                  pendingRoleChange,
+                  "approve_role_change",
+                )
+              }
+              disabled={loading}
+              className="text-green-700 focus:text-green-700"
+            >
+              <CheckCircle2 className="mr-2 h-4 w-4" />
+              {actionLoading === "approve_role_change"
+                ? "Saving…"
+                : `Approve change to ${requestedRoleLabel}`}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => void handleReview("reject_role_change")}
+              disabled={loading}
+              className="text-gray-700 focus:text-gray-700"
+            >
+              <XCircle className="mr-2 h-4 w-4" />
+              {actionLoading === "reject_role_change"
+                ? "Saving…"
+                : "Reject role change"}
+            </DropdownMenuItem>
+          </>
+        ) : pendingRoleChange != null ? (
+          <>
+            <DropdownMenuItem asChild>
+              <Link
+                href={`/dashboard/agents/${agent.id}#work-role`}
+                className="flex cursor-pointer items-center text-gray-800"
+              >
+                <Wrench className="mr-2 h-4 w-4" />
+                Review role change request
+              </Link>
+            </DropdownMenuItem>
+            <div className="px-2 py-1 text-xs text-gray-500">
+              Requested role: {requestedRoleLabel}
+            </div>
+          </>
         ) : (
           <>
-            <DropdownMenuItem
-              onClick={() => void handleInstaller(true)}
-              disabled={loading}
-              className="text-gray-800 focus:text-gray-800"
-            >
-              <Wrench className="mr-2 h-4 w-4" />
-              {actionLoading === "mark_installer" ? "Saving…" : "Mark as installer"}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => void handleAssignInstaller()}
-              disabled={loading}
-              className="text-gray-800 focus:text-gray-800"
-            >
-              <User className="mr-2 h-4 w-4" />
-              {actionLoading === "assign_installer"
-                ? "Assigning…"
-                : "Assign to installer…"}
-            </DropdownMenuItem>
+            {(!roleOfficial || installer) ? (
+              <DropdownMenuItem
+                onClick={() => void handleInstaller(false)}
+                disabled={loading}
+                className="text-gray-800 focus:text-gray-800"
+              >
+                <Wrench className="mr-2 h-4 w-4" />
+                {actionLoading === "mark_non_installer"
+                  ? "Saving…"
+                  : "Change role to Agent"}
+              </DropdownMenuItem>
+            ) : null}
+            {(!roleOfficial || !installer) ? (
+              <DropdownMenuItem
+                onClick={() => void handleInstaller(true)}
+                disabled={loading}
+                className="text-gray-800 focus:text-gray-800"
+              >
+                <Wrench className="mr-2 h-4 w-4" />
+                {actionLoading === "mark_installer"
+                  ? "Saving…"
+                  : "Change role to Installer"}
+              </DropdownMenuItem>
+            ) : null}
+            {!installer ? (
+              <DropdownMenuItem
+                onClick={() => void handleAssignInstaller()}
+                disabled={loading}
+                className="text-gray-800 focus:text-gray-800"
+              >
+                <User className="mr-2 h-4 w-4" />
+                {actionLoading === "assign_installer"
+                  ? "Assigning…"
+                  : "Assign to installer…"}
+              </DropdownMenuItem>
+            ) : null}
           </>
         )}
         <DropdownMenuSeparator />

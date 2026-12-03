@@ -11,6 +11,11 @@ import {
   CUSTOMER_REGISTRATION_ADMIN_SELECT,
   SAFARICOM_REGISTRATION_ADMIN_SELECT,
 } from "@/lib/admin-registrations";
+import { UserOnboardingQueues } from "@/components/users/user-onboarding-queues";
+import {
+  isNewAccountRegistration,
+  isPendingRoleChangeRequest,
+} from "@/lib/user-directory";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -96,6 +101,8 @@ export default async function RegistrationsPage({ searchParams }: RegistrationsP
     { count: custApproved },
     { count: custDenied },
     { count: airtelQueueCount },
+    newRegsResult,
+    roleChangeResult,
   ] = await Promise.all([
     customerQuery,
     safaricomPromise,
@@ -119,7 +126,44 @@ export default async function RegistrationsPage({ searchParams }: RegistrationsP
       .select("*", { count: "exact", head: true })
       .eq("commission_exempt", false)
       .is("ms_forms_response_id", null),
+    supabase
+      .from("agents")
+      .select(
+        "id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, is_installer, is_admin, is_super_admin, requested_is_installer, pending_role_change_is_installer, pending_role_change_at, work_role_confirmed_at",
+      )
+      .eq("status", "pending")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("agents")
+      .select(
+        "id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, is_installer, is_admin, is_super_admin, requested_is_installer, pending_role_change_is_installer, pending_role_change_at, work_role_confirmed_at",
+      )
+      .eq("status", "approved")
+      .not("pending_role_change_is_installer", "is", null)
+      .order("pending_role_change_at", { ascending: false }),
   ]);
+
+  let columnsAvailable = !newRegsResult.error && !roleChangeResult.error;
+  let newRegistrationRows = newRegsResult.data ?? [];
+  let roleChangeRows = roleChangeResult.data ?? [];
+  if (!columnsAvailable) {
+    const fallback = await supabase
+      .from("agents")
+      .select(
+        "id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, is_installer",
+      )
+      .eq("status", "pending")
+      .order("created_at", { ascending: false });
+    columnsAvailable = false;
+    newRegistrationRows = (fallback.data ?? []).map((row) => ({
+      ...row,
+      requested_is_installer: null,
+      pending_role_change_is_installer: null,
+      pending_role_change_at: null,
+      work_role_confirmed_at: null,
+    }));
+    roleChangeRows = [];
+  }
 
   const totalCount = (custTotal ?? 0) + (safTotal ?? 0);
   const pendingCount = (custPending ?? 0) + (safPending ?? 0);
@@ -169,6 +213,21 @@ export default async function RegistrationsPage({ searchParams }: RegistrationsP
         Pending means the customer is logged and has no Order ID. Installed means the Order ID is logged and payment is waiting. Approve with a custom amount, or deny with a reason.
         Airtel queue = not yet submitted to Microsoft Forms — submit from the detail panel if auto-submit fails.
       </p>
+
+      <div className="space-y-2">
+        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+          User account approvals
+        </h2>
+        <UserOnboardingQueues
+          columnsAvailable={columnsAvailable}
+          newRegistrations={newRegistrationRows.filter(isNewAccountRegistration)}
+          roleChangeRequests={roleChangeRows.filter(isPendingRoleChangeRequest)}
+        />
+      </div>
+
+      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wider text-gray-500">
+        Customer registrations
+      </h2>
 
       <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
         {countCards.map(({ title, value, href, icon: Icon, cardBg }) => (

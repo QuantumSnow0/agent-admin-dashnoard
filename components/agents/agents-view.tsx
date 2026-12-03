@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { saveAgentsListReturn } from "@/lib/agents-list-return";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Users, CheckCircle2, Clock, XCircle, Ban, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { Users, CheckCircle2, Clock, XCircle, Ban, ChevronLeft, ChevronRight, Search, Wrench } from "lucide-react";
+import { directoryRoleDisplay } from "@/lib/user-directory";
 import { AgentActions } from "@/components/agents/agent-actions";
 import { AgentRatingStars } from "@/components/agents/agent-rating-stars";
 import { useDebouncedSearchParam } from "@/lib/hooks/use-debounced-search-param";
@@ -30,6 +31,14 @@ type AgentRow = {
   airtel_connect_opened_at?: string | null;
   lead_dispatch_scope?: string | null;
   is_installer?: boolean | null;
+  is_admin?: boolean | null;
+  is_super_admin?: boolean | null;
+  requested_is_installer?: boolean | null;
+  pending_role_change_is_installer?: boolean | null;
+  pending_role_change_at?: string | null;
+  work_role_onboarding_at?: string | null;
+  work_role_confirmed_at?: string | null;
+  work_role_confirmation_source?: string | null;
   app_rating?: {
     score: number;
     created_at: string;
@@ -47,7 +56,17 @@ const agentCards: { title: string; icon: typeof Users; cardBg: string; filter: A
 
 interface AgentsViewProps {
   agentsList: AgentRow[];
-  counts: { registered: number; approved: number; pending: number; rejected: number; banned: number };
+  counts: {
+    registered: number;
+    approved: number;
+    pending: number;
+    rejected: number;
+    banned: number;
+    installers: number;
+    agents: number;
+    awaitingSelection: number;
+    awaitingApproval: number;
+  };
   currentFilter: AgentStatus;
   currentPage: number;
   totalPages: number;
@@ -149,6 +168,70 @@ export function AgentsView({
         })}
       </div>
 
+      <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
+        {[
+          {
+            title: "Approved Installers",
+            value: counts.installers,
+            hrefKey: "installer",
+            icon: Wrench,
+            cardBg: "bg-slate-700",
+          },
+          {
+            title: "Approved Agents",
+            value: counts.agents,
+            hrefKey: "agent",
+            icon: Users,
+            cardBg: "bg-sky-700",
+          },
+          {
+            title: "Awaiting Role Selection",
+            value: counts.awaitingSelection,
+            hrefKey: "awaiting_selection",
+            icon: Clock,
+            cardBg: "bg-zinc-600",
+          },
+          {
+            title: "Awaiting Role Approval",
+            value: counts.awaitingApproval,
+            hrefKey: "awaiting_approval",
+            icon: Clock,
+            cardBg: "bg-amber-700",
+          },
+        ].map(({ title, value, hrefKey, icon: Icon, cardBg }) => {
+          const isActive = searchParams.get("role") === hrefKey;
+          const cardParams = new URLSearchParams(searchParams.toString());
+          cardParams.delete("page");
+          if (isActive) cardParams.delete("role");
+          else cardParams.set("role", hrefKey);
+          const href = cardParams.toString()
+            ? `${baseHref}?${cardParams.toString()}`
+            : baseHref;
+          return (
+            <Link key={title} href={href}>
+              <Card
+                className={`relative gap-0 overflow-hidden rounded-none border-2 py-4 shadow-sm transition-all hover:shadow-md ${cardBg} ${isActive ? "border-white ring-2 ring-white/50" : "border-transparent"}`}
+              >
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/30 via-white/5 to-transparent" aria-hidden />
+                <div className="relative z-10">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 px-4 pb-2 pt-0">
+                    <CardTitle className="text-xs font-medium uppercase tracking-wider text-white/90">
+                      {title}
+                    </CardTitle>
+                    <div className="rounded-none bg-white/20 p-1.5">
+                      <Icon className="h-4 w-4 text-white" />
+                    </div>
+                  </CardHeader>
+                  <CardContent className="px-4 pb-0 pt-0">
+                    <div className="text-xl font-bold text-white">{value}</div>
+                  </CardContent>
+                </div>
+              </Card>
+            </Link>
+          );
+        })}
+      </div>
+
       <AgentFilterBuilder towns={townOptions} areas={areaOptions} />
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/50 px-3 py-2">
@@ -158,7 +241,7 @@ export function AgentsView({
           {...searchField}
           placeholder="Search name, email, phone, town, area..."
           className="h-8 w-40 shrink-0 rounded border border-gray-200 bg-white px-2.5 text-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:w-52"
-          aria-label="Search agents"
+          aria-label="Search users"
         />
         {!!searchQuery && (
           <button
@@ -175,10 +258,10 @@ export function AgentsView({
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-gray-500">
             {statusValues.length > 1
-              ? "Filtered agents"
+              ? "Filtered users"
               : currentFilter === "all"
-                ? "All agents"
-                : `${currentFilter} agents`}
+                ? "All users"
+                : `${currentFilter} users`}
           </h2>
           {totalFiltered > 0 && (
             <span className="text-xs text-gray-500">
@@ -189,19 +272,20 @@ export function AgentsView({
         {!agentsList.length ? (
           <div className="rounded-xl border border-gray-200 bg-gray-50/50 py-12 text-center text-gray-500">
             {hasFilters
-              ? "No agents match the selected filters."
+              ? "No users match the selected filters."
               : currentFilter === "all"
-                ? "No agents yet."
-                : `No ${currentFilter} agents.`}
+                ? "No users yet."
+                : `No ${currentFilter} users.`}
           </div>
         ) : (
           <>
             <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
             <div className="grid grid-cols-12 gap-4 border-b border-gray-200 bg-gray-50/80 px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
-              <div className="col-span-3">Name</div>
+              <div className="col-span-2">Name</div>
               <div className="col-span-2">Email</div>
               <div className="col-span-2">Phone</div>
               <div className="col-span-2">Location</div>
+              <div className="col-span-1">Role</div>
               <div className="col-span-1">Rating</div>
               <div className="col-span-1">Joined</div>
               <div className="col-span-1 text-right">Actions</div>
@@ -222,20 +306,13 @@ export function AgentsView({
                     key={a.id}
                     className={`grid grid-cols-12 gap-4 px-6 py-4 text-sm align-middle border-b border-white/10 last:border-b-0 text-white ${rowBg}`}
                   >
-                    <div className="col-span-3 min-w-0">
+                    <div className="col-span-2 min-w-0">
                       <div className="truncate font-medium">{a.name || "—"}</div>
-                      {a.airtel_connect_opened || a.is_installer === false ? (
+                      {a.airtel_connect_opened ? (
                         <div className="mt-0.5 flex flex-wrap gap-1">
-                          {a.airtel_connect_opened ? (
-                            <span className="inline-flex rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
-                              Connect opened
-                            </span>
-                          ) : null}
-                          {a.is_installer === false ? (
-                            <span className="inline-flex rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
-                              Non-installer
-                            </span>
-                          ) : null}
+                          <span className="inline-flex rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                            Connect opened
+                          </span>
                         </div>
                       ) : null}
                     </div>
@@ -245,6 +322,21 @@ export function AgentsView({
                     </div>
                     <div className="col-span-2 truncate text-white/90">
                       {[a.town, a.area].filter(Boolean).join(", ") || "—"}
+                    </div>
+                    <div className="col-span-1 text-white/90 text-xs font-medium">
+                      {(() => {
+                        const role = directoryRoleDisplay(a);
+                        return (
+                          <>
+                            <div>{role.primary}</div>
+                            {role.secondary ? (
+                              <div className="mt-0.5 text-[10px] font-normal text-white/80">
+                                {role.secondary}
+                              </div>
+                            ) : null}
+                          </>
+                        );
+                      })()}
                     </div>
                     <div className="col-span-1">
                       <AgentRatingStars score={a.app_rating?.score} />
@@ -268,6 +360,10 @@ export function AgentsView({
                           airtel_connect_opened: a.airtel_connect_opened === true,
                           lead_dispatch_scope: a.lead_dispatch_scope ?? "none",
                           is_installer: a.is_installer !== false,
+                          requested_is_installer: a.requested_is_installer ?? null,
+                          pending_role_change_is_installer:
+                            a.pending_role_change_is_installer ?? null,
+                          work_role_confirmed_at: a.work_role_confirmed_at ?? null,
                         }}
                       />
                     </div>

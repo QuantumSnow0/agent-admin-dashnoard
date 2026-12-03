@@ -4,6 +4,8 @@ export const AGENT_FILTER_KEYS = [
   "area",
   "connect",
   "role",
+  "requested_role",
+  "reg_type",
   "joined",
   "rating",
   "location",
@@ -30,7 +32,7 @@ export type AgentFilterDefinition = {
 export const AGENT_FILTERS: AgentFilterDefinition[] = [
   {
     key: "status",
-    label: "Status",
+    label: "Approval status",
     multiple: true,
     options: [
       { value: "approved", label: "Approved" },
@@ -52,11 +54,32 @@ export const AGENT_FILTERS: AgentFilterDefinition[] = [
   },
   {
     key: "role",
-    label: "Installer",
+    label: "Work role",
     multiple: false,
     options: [
-      { value: "installer", label: "Installer" },
-      { value: "non_installer", label: "Non-installer" },
+      { value: "all", label: "All users" },
+      { value: "installer", label: "Approved Installers" },
+      { value: "agent", label: "Approved Agents" },
+      { value: "awaiting_selection", label: "Awaiting Role Selection" },
+      { value: "awaiting_approval", label: "Awaiting Role Approval" },
+    ],
+  },
+  {
+    key: "requested_role",
+    label: "Requested role",
+    multiple: false,
+    options: [
+      { value: "installer", label: "Requested Installer" },
+      { value: "agent", label: "Requested Agent" },
+    ],
+  },
+  {
+    key: "reg_type",
+    label: "Registration type",
+    multiple: false,
+    options: [
+      { value: "new", label: "New registration" },
+      { value: "existing", label: "Existing user" },
     ],
   },
   {

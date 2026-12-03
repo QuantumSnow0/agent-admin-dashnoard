@@ -147,6 +147,13 @@ const INBOUND_LEAD_SELECT = `
   metadata
 `;
 
+export function isPhoneDuplicateLead(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  const matchedLeadId = metadata?.duplicateOfLeadId;
+  return typeof matchedLeadId === "string" && matchedLeadId.length > 0;
+}
+
 export function formatLeadStatusLabel(status: string): string {
   if (status === "deferred") return "Callback reminder";
   if (status === "pending_install") return "Pending review";

@@ -4,6 +4,13 @@ import { handleCorsPreflight, jsonResponse } from "../_shared/dispatch/cors.ts";
 import { dispatchLead } from "../_shared/dispatch/dispatch-service.ts";
 import { normalizePhoneKey } from "../_shared/dispatch/geo.ts";
 import { parsePreviewGooglePlace } from "../_shared/dispatch/matching.ts";
+import {
+  buildTeamLeadInstallerNotifyCopy,
+  isTeamAgentDirectRouteActiveForSubmitter,
+  planTeamAgentLeadRouting,
+} from "../_shared/dispatch/team-agent-routing.ts";
+import { LEAD_TEAM_ASSIGNED_TYPE } from "../_shared/dispatch/team-lead-push-payload.ts";
+import { deliverPushNotification } from "../_shared/dispatch/push-delivery.ts";
 
 /**
  * submit-agent-inbound-lead
@@ -11,6 +18,15 @@ import { parsePreviewGooglePlace } from "../_shared/dispatch/matching.ts";
  * Authenticated agent submits an Airtel interest lead (no install / no Connect).
  * Same customer fields as Airtel registration + visit date/time; no Order ID.
  * Requires Google Places landmark (same pin shape as website leads) for dispatch.
+ *
+ * Team routing (opt-in):
+ *   TEAM_AGENT_DIRECT_ROUTE=true → all team agents (unassigned blocked)
+ *   TEAM_AGENT_DIRECT_ROUTE_PILOT_AGENT_IDS=<uuid,...> → only those agents
+ *     (others keep legacy pool). Server env only; never client-supplied.
+ *   Assigned allowlisted team agent → atomic direct assign (no pool)
+ *   Unassigned / ineligible allowlisted agent → 403 block (no insert)
+ *   Installer personal → legacy pool
+ * Default / empty allowlist → legacy pool for all.
  */
 
 type Body = {
@@ -63,7 +79,7 @@ Deno.serve(async (req) => {
 
     const { data: agent, error: agentError } = await service
       .from("agents")
-      .select("id, status")
+      .select("id, status, is_installer, name")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -72,6 +88,69 @@ Deno.serve(async (req) => {
     }
     if (agent.status !== "approved") {
       return jsonResponse({ error: "Account must be approved to submit leads" }, 403);
+    }
+
+    const teamRouteEnabled = isTeamAgentDirectRouteActiveForSubmitter({
+      globalFlag: Deno.env.get("TEAM_AGENT_DIRECT_ROUTE"),
+      pilotAgentIds: Deno.env.get("TEAM_AGENT_DIRECT_ROUTE_PILOT_AGENT_IDS"),
+      submitterId: user.id,
+    });
+
+    async function resolveTeamInstaller(): Promise<{
+      assignedInstallerId: string | null;
+      assignedInstallerStatus: string | null;
+    }> {
+      if (!teamRouteEnabled || agent.is_installer) {
+        return { assignedInstallerId: null, assignedInstallerStatus: null };
+      }
+      const { data: membership } = await service
+        .from("installer_team_memberships")
+        .select("installer_id")
+        .eq("agent_id", user.id)
+        .eq("status", "active")
+        .is("ended_at", null)
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!membership?.installer_id) {
+        return { assignedInstallerId: null, assignedInstallerStatus: null };
+      }
+      const installerId = String(membership.installer_id);
+      const { data: installerRow } = await service
+        .from("agents")
+        .select("id, status, is_installer")
+        .eq("id", installerId)
+        .maybeSingle();
+      if (!installerRow?.is_installer) {
+        return { assignedInstallerId: null, assignedInstallerStatus: null };
+      }
+      return {
+        assignedInstallerId: installerId,
+        assignedInstallerStatus: String(installerRow.status ?? ""),
+      };
+    }
+
+    const membershipSnap = await resolveTeamInstaller();
+    let routingPlan = planTeamAgentLeadRouting({
+      submitterId: user.id,
+      submitterIsInstaller: !!agent.is_installer,
+      submitterStatus: String(agent.status),
+      assignedInstallerId: membershipSnap.assignedInstallerId,
+      assignedInstallerStatus: membershipSnap.assignedInstallerStatus,
+      featureEnabled: teamRouteEnabled,
+    });
+
+    // Block early when flag ON and agent is ineligible — no lead row created.
+    if (routingPlan.mode === "blocked") {
+      return jsonResponse(
+        {
+          success: false,
+          error: routingPlan.errorMessage,
+          code: routingPlan.code,
+          reason: routingPlan.reason,
+        },
+        403,
+      );
     }
 
     const body = (await req.json().catch(() => ({}))) as Body;
@@ -196,10 +275,22 @@ Deno.serve(async (req) => {
         : null,
     };
 
-    const row = {
+    const baseMeta: Record<string, unknown> = {
+      submitted_by_agent_id: user.id,
+      unitsRequired,
+      googlePlace: googlePlaceMeta,
+    };
+    // Diagnostic only when flag is on — no secrets / customer extras.
+    if (teamRouteEnabled) {
+      baseMeta.teamRouting = {
+        mode: routingPlan.mode,
+        reason: routingPlan.reason,
+      };
+    }
+
+    const baseRow = {
       source: "agent_own",
       product: "airtel",
-      status: "pending_dispatch",
       county,
       installation_town: installationTown,
       installation_area: installationArea || null,
@@ -213,16 +304,157 @@ Deno.serve(async (req) => {
       visit_time: visitTime,
       dedupe_phone_key: dedupeKey,
       submitted_by_agent_id: user.id,
-      metadata: {
-        submitted_by_agent_id: user.id,
-        unitsRequired,
-        googlePlace: googlePlaceMeta,
-      },
     };
 
+    // --- Direct assign to active team installer (flag on) ---
+    // Atomic RPC is mandatory. No non-atomic insert, no pool fallback.
+    if (routingPlan.mode === "direct_assign") {
+      let leadId: string | null = null;
+      let installerId: string | null = null;
+
+      const { data: rpcRows, error: rpcError } = await service.rpc(
+        "submit_team_agent_direct_lead",
+        {
+          p_submitter_id: user.id,
+          p_customer_name: customerName,
+          p_primary_phone: primaryPhone,
+          p_email: email,
+          p_installation_town: installationTown,
+          p_installation_area: installationArea || null,
+          p_delivery_landmark: deliveryLandmark,
+          p_county: county,
+          p_preferred_package: preferredPackage,
+          p_visit_date: visitDate,
+          p_visit_time: visitTime,
+          p_dedupe_phone_key: dedupeKey,
+          p_alternate_phone: String(body.alternatePhone ?? "").trim() || null,
+          p_metadata: baseMeta,
+        },
+      );
+
+      if (rpcError) {
+        const msg = rpcError.message ?? "";
+        if (msg.includes("TEAM_INSTALLER_INELIGIBLE")) {
+          return jsonResponse(
+            {
+              success: false,
+              error: msg.replace(/^[A-Z_]+:\s*/, ""),
+              code: "TEAM_INSTALLER_INELIGIBLE",
+              reason: "installer_not_approved",
+            },
+            403,
+          );
+        }
+        if (msg.includes("TEAM_INSTALLER_MISSING")) {
+          return jsonResponse(
+            {
+              success: false,
+              error: msg.replace(/^[A-Z_]+:\s*/, ""),
+              code: "TEAM_INSTALLER_MISSING",
+              reason: "installer_missing",
+            },
+            403,
+          );
+        }
+        if (msg.includes("TEAM_INSTALLER_REQUIRED")) {
+          return jsonResponse(
+            {
+              success: false,
+              error: msg.replace(/^[A-Z_]+:\s*/, ""),
+              code: "TEAM_INSTALLER_REQUIRED",
+              reason: "unassigned_agent_no_installer",
+            },
+            403,
+          );
+        }
+        console.error("submit-agent-inbound-lead atomic rpc:", rpcError);
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              "Could not assign this lead to your installer. Your details were not submitted. Please retry.",
+            code: "TEAM_DIRECT_ASSIGN_UNAVAILABLE",
+            reason: "atomic_rpc_unavailable",
+          },
+          503,
+        );
+      }
+
+      if (!Array.isArray(rpcRows) || !rpcRows[0]?.lead_id) {
+        console.error("submit-agent-inbound-lead atomic rpc empty:", rpcRows);
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              "Could not assign this lead to your installer. Your details were not submitted. Please retry.",
+            code: "TEAM_DIRECT_ASSIGN_UNAVAILABLE",
+            reason: "atomic_rpc_empty",
+          },
+          503,
+        );
+      }
+
+      leadId = String(rpcRows[0].lead_id);
+      installerId = String(rpcRows[0].installer_id);
+
+      // Same inbound lead sound/channel via LEAD_TEAM_ASSIGNED → send-push.
+      // Failure must not roll back the lead. Deduped by notification_push_receipts.
+      try {
+        const copy = buildTeamLeadInstallerNotifyCopy({
+          submitterName:
+            typeof agent.name === "string" ? agent.name : null,
+        });
+        const { data: notification, error: notifyError } = await service
+          .from("notifications")
+          .insert({
+            agent_id: installerId!,
+            type: LEAD_TEAM_ASSIGNED_TYPE,
+            title: copy.title,
+            message: copy.message,
+            related_id: leadId!,
+            metadata: {
+              kind: "team_direct_assign",
+              leadId: leadId!,
+              product: "airtel",
+              source: "agent_own",
+              submitted_by_agent_id: user.id,
+              atomic: true,
+            },
+          })
+          .select("id, agent_id, type, title, message, related_id, metadata")
+          .single();
+        if (!notifyError && notification) {
+          await deliverPushNotification(notification);
+        } else if (notifyError) {
+          console.error(
+            "submit-agent-inbound-lead team notify insert:",
+            notifyError,
+          );
+        }
+      } catch (notifyErr) {
+        console.error("submit-agent-inbound-lead installer notify:", notifyErr);
+      }
+
+      return jsonResponse({
+        success: true,
+        leadId: leadId!,
+        dispatch: {
+          outcome: "direct_assign",
+          reason: "active_team_membership",
+          agentId: installerId!,
+          atomic: true,
+        },
+      });
+    }
+
+    // --- Legacy pool (default / installer personal / flag off) ---
     const { data: lead, error: insertError } = await service
       .from("inbound_leads")
-      .insert(row)
+      .insert({
+        ...baseRow,
+        status: "pending_dispatch",
+        metadata: baseMeta,
+      })
       .select("id")
       .single();
 

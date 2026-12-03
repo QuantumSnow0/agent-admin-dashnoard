@@ -2,6 +2,16 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { handleCorsPreflight, jsonResponse } from "../_shared/dispatch/cors.ts";
 import { dispatchLead } from "../_shared/dispatch/dispatch-service.ts";
+import {
+  applyContactedClearsFollowUp,
+  buildOperationalStatusNotification,
+  FOLLOW_UP_REASON_LABELS,
+  guardInstallerLeadAction,
+  isLeadOperationalOutcomesEnabled,
+  mutationCommitted,
+  operationalNotificationKey,
+  UNSUCCESSFUL_REASON_LABELS,
+} from "../_shared/dispatch/lead-operational-outcome.ts";
 
 /**
  * lead-outcome (v1)
@@ -23,6 +33,8 @@ type Body = {
   notes?: string;
   /** ISO date or datetime for callback reminder (action=defer). */
   callbackAt?: string;
+  followUpReason?: string;
+  unsuccessfulReason?: string;
 };
 
 const RELEASE_ACTIONS = new Set([
@@ -60,6 +72,8 @@ Deno.serve(async (req) => {
       "installed",
       "release",
       "defer",
+      "follow_up",
+      "unsuccessful",
     ]);
 
     if (!leadId || !validActions.has(action)) {
@@ -103,6 +117,148 @@ Deno.serve(async (req) => {
       lead.metadata && typeof lead.metadata === "object"
         ? (lead.metadata as Record<string, unknown>)
         : {};
+    const operationalOutcomesEnabled = isLeadOperationalOutcomesEnabled(
+      Deno.env.get("LEAD_OPERATIONAL_OUTCOMES_ENABLED"),
+    );
+    const pilotInstallerIdsRaw = Deno.env.get(
+      "LEAD_OPERATIONAL_OUTCOMES_PILOT_INSTALLER_IDS",
+    );
+
+    const snapshot = {
+      assignedAgentId: lead.assigned_agent_id ?? null,
+      attributedAgentId: lead.attributed_agent_id ?? null,
+      submittedByAgentId: lead.submitted_by_agent_id ?? null,
+      responsibleInstallerId: lead.responsible_installer_id ?? null,
+      status: String(lead.status ?? ""),
+      callbackAt: lead.callback_at ?? null,
+      source: lead.source ?? null,
+      metadata: prevMetadata,
+    };
+
+    const guarded = guardInstallerLeadAction({
+      action,
+      actorId: user.id,
+      lead: snapshot,
+      operationalOutcomesEnabled,
+      pilotInstallerIdsRaw,
+    });
+    if (!guarded.ok) {
+      return jsonResponse({ error: guarded.error, dispatch: false }, guarded.status);
+    }
+
+    const rpcMissing = (error: { message?: string; code?: string } | null) => {
+      const message = String(error?.message ?? "").toLowerCase();
+      const code = String(error?.code ?? "");
+      return (
+        code === "PGRST202" ||
+        message.includes("could not find the function") ||
+        (message.includes("apply_lead_operational_outcome") &&
+          (message.includes("does not exist") || message.includes("not find")))
+      );
+    };
+
+    const notifyOriginatingAgent = async (input: {
+      kind: "contacted" | "follow_up" | "unsuccessful" | "installed";
+      outcomeKey: string | null;
+      shouldNotify: boolean;
+      reasonId?: string | null;
+      notes?: string | null;
+    }) => {
+      const reasonId = String(input.reasonId ?? "").trim();
+      const reasonLabel =
+        input.kind === "follow_up"
+          ? FOLLOW_UP_REASON_LABELS[
+              reasonId as keyof typeof FOLLOW_UP_REASON_LABELS
+            ]
+          : input.kind === "unsuccessful"
+            ? UNSUCCESSFUL_REASON_LABELS[
+                reasonId as keyof typeof UNSUCCESSFUL_REASON_LABELS
+              ]
+            : undefined;
+      const row = buildOperationalStatusNotification({
+        actorId: user.id,
+        attributedAgentId: lead.attributed_agent_id,
+        submittedByAgentId: lead.submitted_by_agent_id,
+        leadId,
+        product: lead.product,
+        kind: input.kind,
+        outcomeKey: input.outcomeKey,
+        shouldNotify: input.shouldNotify,
+        reasonId: reasonId || null,
+        reasonLabel: reasonLabel ?? null,
+        hasCustomNote: Boolean(String(input.notes ?? "").trim()),
+      });
+      if (!row) return;
+      try {
+        const { error: notifyError } = await service.from("notifications").insert(row);
+        if (notifyError) {
+          const duplicate =
+            String(notifyError.code ?? "") === "23505" ||
+            String(notifyError.message ?? "").toLowerCase().includes("duplicate");
+          if (!duplicate) {
+            console.error("lead-outcome originator notify:", notifyError);
+          }
+        }
+      } catch (notifyError) {
+        console.error("lead-outcome originator notify:", notifyError);
+      }
+    };
+
+    const applyOperationalRpc = async (input: {
+      action: "follow_up" | "unsuccessful";
+      reasonId: string;
+      notes: string;
+      callbackAt: string | null;
+    }) => {
+      const { data, error } = await service.rpc("apply_lead_operational_outcome", {
+        p_lead_id: leadId,
+        p_actor_id: user.id,
+        p_action: input.action,
+        p_reason_id: input.reasonId,
+        p_notes: input.notes,
+        p_callback_at: input.callbackAt,
+      });
+      if (error) {
+        if (rpcMissing(error)) {
+          return jsonResponse(
+            {
+              error:
+                "Follow Up / Unsuccessful backend is not deployed yet. The lead was not changed.",
+              dispatch: false,
+            },
+            503,
+          );
+        }
+        console.error("lead-outcome operational rpc:", error);
+        return jsonResponse({ error: "Failed to save outcome", dispatch: false }, 500);
+      }
+      const result = data && typeof data === "object" ? data as Record<string, unknown> : null;
+      if (!result || result.ok !== true) {
+        return jsonResponse(
+          {
+            error: String(result?.error ?? "Could not save outcome"),
+            dispatch: false,
+          },
+          Number(result?.status) || 409,
+        );
+      }
+      if (result.notify === true) {
+        await notifyOriginatingAgent({
+          kind: input.action,
+          outcomeKey: typeof result.outcomeKey === "string" ? result.outcomeKey : null,
+          shouldNotify: true,
+          reasonId: input.reasonId,
+          notes: input.notes,
+        });
+      }
+      return jsonResponse({
+        success: true,
+        status: result.leadStatus ?? snapshot.status,
+        callbackAt: result.callbackAt ?? input.callbackAt,
+        idempotent: result.idempotent === true,
+        dispatch: false,
+      });
+    };
 
     if (action === "call_started") {
       const { error: updateError } = await service
@@ -200,12 +356,13 @@ Deno.serve(async (req) => {
           return jsonResponse({ error: "This Order ID is already used" }, 409);
         }
 
-        const { error: updateError } = await service
+        const installedAt = lead.installed_at ?? now;
+        const { data: updated, error: updateError } = await service
           .from("inbound_leads")
           .update({
             status: "installed",
             airtel_sr_number: orderId,
-            installed_at: lead.installed_at ?? now,
+            installed_at: installedAt,
             commission_earned_ksh: null,
             metadata: {
               ...prevMetadata,
@@ -216,7 +373,8 @@ Deno.serve(async (req) => {
               },
             },
           })
-          .eq("id", leadId);
+          .eq("id", leadId)
+          .select("id");
 
         if (updateError) {
           console.error("lead-outcome order id:", updateError);
@@ -234,25 +392,15 @@ Deno.serve(async (req) => {
               : 500,
           );
         }
-
-        if (lead.assigned_agent_id) {
-          const { error: notifyError } = await service.from("notifications").insert({
-            agent_id: lead.assigned_agent_id,
-            related_id: leadId,
-            title: "Order ID logged",
-            message: `Customer '${lead.customer_name}' is installed on your side and waiting for confirmation.`,
-            type: "LEAD_INSTALLED",
-            is_read: false,
-            metadata: {
-              leadId,
-              status: "installed",
-              product: "airtel",
-            },
-          });
-          if (notifyError) {
-            console.error("lead-outcome order id notify:", notifyError);
-          }
+        if (!mutationCommitted(updated)) {
+          return jsonResponse({ error: "Lead changed, retry" }, 409);
         }
+
+        await notifyOriginatingAgent({
+          kind: "installed",
+          outcomeKey: operationalNotificationKey("installed", installedAt),
+          shouldNotify: true,
+        });
 
         return jsonResponse({ success: true, status: "installed" });
       }
@@ -318,28 +466,74 @@ Deno.serve(async (req) => {
 
     if (action === "kyc_completed") {
       // "Spoke to customer" — website already submitted to Airtel MS Forms.
-      // No OTP / in-app registration gate (those were removed from the agent flow).
-      // call_started may still be in flight from the dialer; set timestamp if missing.
-      const { error: updateError } = await service
+      // Clears Follow Up. Does not reopen Unsuccessful.
+      const contacted = applyContactedClearsFollowUp({
+        lead: snapshot,
+        actorId: user.id,
+        now,
+      });
+      if (!contacted.ok) {
+        return jsonResponse({ error: contacted.error, dispatch: false }, contacted.status);
+      }
+      const { data: updated, error: updateError } = await service
         .from("inbound_leads")
         .update({
           status: "kyc_completed",
           call_initiated_at: lead.call_initiated_at ?? now,
           kyc_completed_at: lead.kyc_completed_at ?? now,
           kyc_outcome: "completed",
-          metadata: {
-            ...prevMetadata,
-            contactedAt: now,
-            contactedBy: user.id,
-          },
+          metadata: contacted.metadata,
         })
-        .eq("id", leadId);
+        .eq("id", leadId)
+        .eq("assigned_agent_id", user.id)
+        .select("id");
 
       if (updateError) {
-        return jsonResponse({ error: "Failed to update lead" }, 500);
+        return jsonResponse({ error: "Failed to update lead", dispatch: false }, 500);
+      }
+      if (!mutationCommitted(updated)) {
+        return jsonResponse(
+          { error: "Lead changed, retry", dispatch: false },
+          409,
+        );
       }
 
+      await notifyOriginatingAgent({
+        kind: "contacted",
+        outcomeKey: contacted.outcomeKey,
+        shouldNotify: contacted.notify,
+      });
       return jsonResponse({ success: true, status: "kyc_completed" });
+    }
+
+    if (action === "follow_up") {
+      const parsedCallback = String(body.callbackAt ?? "").trim();
+      let callbackAt: string | null = null;
+      if (parsedCallback) {
+        const dateOnly = parsedCallback.match(/^(\d{4}-\d{2}-\d{2})/);
+        const callbackDate = dateOnly
+          ? new Date(`${dateOnly[1]}T08:00:00+03:00`)
+          : new Date(parsedCallback);
+        if (Number.isNaN(callbackDate.getTime())) {
+          return jsonResponse({ error: "Invalid callback date" }, 400);
+        }
+        callbackAt = callbackDate.toISOString();
+      }
+      return await applyOperationalRpc({
+        action: "follow_up",
+        reasonId: String(body.followUpReason ?? "").trim(),
+        notes: String(body.notes ?? ""),
+        callbackAt,
+      });
+    }
+
+    if (action === "unsuccessful") {
+      return await applyOperationalRpc({
+        action: "unsuccessful",
+        reasonId: String(body.unsuccessfulReason ?? "").trim(),
+        notes: String(body.notes ?? ""),
+        callbackAt: null,
+      });
     }
 
     if (action === "defer") {
@@ -393,7 +587,7 @@ Deno.serve(async (req) => {
         .eq("id", user.id)
         .maybeSingle();
 
-      const { error: updateError } = await service
+      const { data: deferredRows, error: updateError } = await service
         .from("inbound_leads")
         .update({
           status: "deferred",
@@ -415,11 +609,20 @@ Deno.serve(async (req) => {
             },
           },
         })
-        .eq("id", leadId);
+        .eq("id", leadId)
+        .eq("assigned_agent_id", user.id)
+        .select("id");
 
       if (updateError) {
         console.error("lead-outcome defer:", updateError);
-        return jsonResponse({ error: "Failed to schedule reminder" }, 500);
+        const locked = String(updateError.message ?? "").includes("Unsuccessful team");
+        return jsonResponse(
+          { error: locked ? "Unsuccessful team leads cannot be released or reopened by the installer. Ask WAM Admin." : "Failed to schedule reminder", dispatch: false },
+          locked ? 409 : 500,
+        );
+      }
+      if (!mutationCommitted(deferredRows)) {
+        return jsonResponse({ error: "Lead changed, retry", dispatch: false }, 409);
       }
 
       return jsonResponse({
@@ -453,7 +656,7 @@ Deno.serve(async (req) => {
         },
       };
 
-      const { error: updateError } = await service
+      const { data: releasedRows, error: updateError } = await service
         .from("inbound_leads")
         .update({
           status: "needs_reassignment",
@@ -463,11 +666,20 @@ Deno.serve(async (req) => {
           reassignment_count: (lead.reassignment_count ?? 0) + 1,
           metadata,
         })
-        .eq("id", leadId);
+        .eq("id", leadId)
+        .eq("assigned_agent_id", user.id)
+        .select("id");
 
       if (updateError) {
         console.error("lead-outcome release:", updateError);
-        return jsonResponse({ error: "Failed to release lead" }, 500);
+        const locked = String(updateError.message ?? "").includes("Unsuccessful team");
+        return jsonResponse(
+          { error: locked ? "Unsuccessful team leads cannot be released or reopened by the installer. Ask WAM Admin." : "Failed to release lead", dispatch: false },
+          locked ? 409 : 500,
+        );
+      }
+      if (!mutationCommitted(releasedRows)) {
+        return jsonResponse({ error: "Lead changed, retry", dispatch: false }, 409);
       }
 
       const dispatchResult = await dispatchLead(service, leadId, {

@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import type { AdminInboundLeadRow, AssignableAgentOption } from "@/lib/admin-leads";
 import {
   formatLeadStatusLabel,
+  isPhoneDuplicateLead,
   LEAD_ACTIVE_STATUSES,
   LEAD_ADMIN_REASSIGNABLE_STATUSES,
   LEAD_QUEUE_STATUSES,
@@ -320,6 +321,11 @@ export function LeadDetailPanel({
                 >
                   {formatLeadStatusLabel(lead.status)}
                 </span>
+                {isPhoneDuplicateLead(lead.metadata) ? (
+                  <span className="inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800">
+                    Duplicate
+                  </span>
+                ) : null}
                 {lead.is_overdue ? (
                   <span className="inline-flex rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
                     Overdue
@@ -344,6 +350,12 @@ export function LeadDetailPanel({
           {feedback ? (
             <p className="mb-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
               {feedback}
+            </p>
+          ) : null}
+
+          {isPhoneDuplicateLead(lead.metadata) ? (
+            <p className="mb-3 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900">
+              This registration matches an existing phone number. It stays in the queue and can be assigned. The original registration was not changed.
             </p>
           ) : null}
 

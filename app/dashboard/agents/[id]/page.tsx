@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Wallet, TrendingUp, Users, Package, Sparkles, Bell } from "lucide-react";
 import { AgentsBackLink } from "@/components/agents/agents-back-link";
 import { AgentActions } from "@/components/agents/agent-actions";
+import { AgentWorkRoleReview } from "@/components/agents/agent-work-role-review";
 import { AgentDispatchScopeControl } from "@/components/agents/agent-dispatch-scope";
 import { AgentFallbackDispatchControl } from "@/components/agents/agent-fallback-dispatch";
 import { AgentWorkingPlaceControl } from "@/components/agents/agent-working-place";
@@ -13,6 +14,7 @@ import { AgentServiceRadiusControl } from "@/components/agents/agent-service-rad
 import { AgentRatingStars } from "@/components/agents/agent-rating-stars";
 import { AgentCustomersRegistered } from "@/components/agents/agent-customers-registered";
 import { AgentPaymentManager } from "@/components/agents/agent-payment-manager";
+import { directoryRoleDisplay } from "@/lib/user-directory";
 import {
   getEffectiveCommissionPackage,
   getEffectiveCommissionUnits,
@@ -45,11 +47,23 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
   const { supabase } = await requireDashboardAdmin();
   const { id } = await params;
 
-  const { data: agent, error } = await supabase
+  const fullSelect =
+    "id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, total_earnings, available_balance, lead_dispatch_scope, is_installer, is_admin, is_super_admin, is_fallback_agent, fallback_priority, working_place, working_place_updated_at, requested_is_installer, work_role_onboarding_at, pending_role_change_is_installer, work_role_confirmed_at, work_role_confirmed_by, work_role_confirmation_source";
+  const legacySelect =
+    "id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, total_earnings, available_balance, lead_dispatch_scope, is_installer, is_fallback_agent, fallback_priority, working_place, working_place_updated_at";
+
+  let { data: agent, error } = await supabase
     .from("agents")
-    .select("id, name, email, airtel_phone, safaricom_phone, town, area, status, created_at, total_earnings, available_balance, lead_dispatch_scope, is_installer, is_fallback_agent, fallback_priority, working_place, working_place_updated_at")
+    .select(fullSelect)
     .eq("id", id)
     .single();
+  if (error) {
+    ({ data: agent, error } = await supabase
+      .from("agents")
+      .select(legacySelect)
+      .eq("id", id)
+      .single());
+  }
 
   if (error || !agent) {
     notFound();
@@ -186,11 +200,18 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
               >
                 {agent.status}
               </span>
-              {agent.is_installer === false ? (
-                <span className="shrink-0 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                  Non-installer
-                </span>
-              ) : null}
+              <span className="shrink-0 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                {directoryRoleDisplay({
+                  status: agent.status,
+                  is_installer: agent.is_installer,
+                  is_admin: agent.is_admin,
+                  is_super_admin: agent.is_super_admin,
+                  requested_is_installer: agent.requested_is_installer,
+                  pending_role_change_is_installer:
+                    agent.pending_role_change_is_installer,
+                  work_role_confirmed_at: agent.work_role_confirmed_at,
+                }).primary}
+              </span>
             </div>
             <p className="mt-0.5 truncate text-xs text-gray-500">
               {contactParts.length ? contactParts.join(" · ") : "No contact info"}
@@ -212,6 +233,12 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
                 status: agent.status,
                 lead_dispatch_scope: agent.lead_dispatch_scope ?? "none",
                 is_installer: agent.is_installer !== false,
+                requested_is_installer: agent.requested_is_installer ?? null,
+                pending_role_change_is_installer:
+                  typeof agent.pending_role_change_is_installer === "boolean"
+                    ? agent.pending_role_change_is_installer
+                    : null,
+                work_role_confirmed_at: agent.work_role_confirmed_at ?? null,
               }}
             />
           </div>
@@ -290,6 +317,24 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
           />
         </div>
       </header>
+
+      <AgentWorkRoleReview
+        agentId={agent.id}
+        status={agent.status}
+        isInstaller={agent.is_installer !== false}
+        requestedIsInstaller={
+          typeof agent.requested_is_installer === "boolean"
+            ? agent.requested_is_installer
+            : null
+        }
+        pendingRoleChangeIsInstaller={
+          typeof agent.pending_role_change_is_installer === "boolean"
+            ? agent.pending_role_change_is_installer
+            : null
+        }
+        workRoleConfirmedAt={agent.work_role_confirmed_at ?? null}
+        workRoleConfirmationSource={agent.work_role_confirmation_source ?? null}
+      />
 
       <AgentDispatchScopeControl
         agentId={agent.id}

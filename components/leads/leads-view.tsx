@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { AdminInboundLeadRow } from "@/lib/admin-leads";
 import {
   formatLeadStatusLabel,
+  isPhoneDuplicateLead,
   LEAD_ACTIVE_STATUSES,
 } from "@/lib/admin-leads";
 import { getLeadReleaseInfo } from "@/lib/lead-release";
@@ -406,6 +407,11 @@ export function LeadsView({
                               >
                                 {formatLeadStatusLabel(lead.status)}
                               </span>
+                              {isPhoneDuplicateLead(lead.metadata) ? (
+                                <span className="inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-800">
+                                  Duplicate
+                                </span>
+                              ) : null}
                               {showReleaseChip ? (
                                 <span className="inline-flex rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-medium text-orange-800">
                                   {releaseInfo.reasonLabel}

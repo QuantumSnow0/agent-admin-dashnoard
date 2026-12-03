@@ -238,6 +238,7 @@ CREATE TRIGGER update_agent_balance_on_approval
 CREATE OR REPLACE FUNCTION public.create_registration_status_notification()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
