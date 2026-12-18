@@ -46,6 +46,11 @@ export default async function DashboardLayout({
       iconName: "agents" as const,
     },
     {
+      name: "Teams",
+      href: "/dashboard/teams",
+      iconName: "teams" as const,
+    },
+    {
       name: "Registrations",
       href: "/dashboard/registrations",
       iconName: "registrations" as const,

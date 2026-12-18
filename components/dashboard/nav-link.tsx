@@ -9,6 +9,7 @@ import {
   Bell,
   Inbox,
   ImageIcon,
+  Network,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +18,7 @@ interface NavLinkProps {
   iconName:
     | "dashboard"
     | "agents"
+    | "teams"
     | "registrations"
     | "leads"
     | "home-promos"
@@ -27,6 +29,7 @@ interface NavLinkProps {
 const iconMap = {
   dashboard: LayoutDashboard,
   agents: Users,
+  teams: Network,
   registrations: FileText,
   leads: Inbox,
   "home-promos": ImageIcon,
