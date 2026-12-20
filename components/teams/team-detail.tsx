@@ -22,6 +22,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+type AssignableAgentOption = {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  town: string | null;
+  county: string | null;
+  isInstaller: boolean;
+  currentInstallerId: string | null;
+  currentInstallerName: string | null;
+};
+
 type TabKey = "members" | "invites" | "messages";
 
 type TeamDetailProps = {
@@ -92,7 +103,12 @@ export function TeamDetail({
 
   const [busy, setBusy] = useState<string | null>(null);
   const [assignOpen, setAssignOpen] = useState(openAssign);
-  const [agentIdInput, setAgentIdInput] = useState("");
+  const [agentQuery, setAgentQuery] = useState("");
+  const [assignCandidates, setAssignCandidates] = useState<
+    AssignableAgentOption[]
+  >([]);
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
+  const [candidatesError, setCandidatesError] = useState<string | null>(null);
   const [conversations, setConversations] = useState<TeamConversationSummary[]>(
     [],
   );
@@ -255,6 +271,46 @@ export function TeamDetail({
     if (openAssign) setAssignOpen(true);
   }, [openAssign]);
 
+  useEffect(() => {
+    if (!assignOpen) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        setCandidatesLoading(true);
+        setCandidatesError(null);
+        try {
+          const params = new URLSearchParams({
+            installerId: installer.id,
+          });
+          if (agentQuery.trim()) params.set("q", agentQuery.trim());
+          if (installer.town) params.set("town", installer.town);
+          const res = await fetch(
+            `/api/admin/teams/available-agents?${params.toString()}`,
+          );
+          const data = (await res.json()) as {
+            agents?: AssignableAgentOption[];
+            error?: string;
+          };
+          if (!res.ok) throw new Error(data.error || "Failed to load agents");
+          if (!cancelled) setAssignCandidates(data.agents ?? []);
+        } catch (err) {
+          if (!cancelled) {
+            setCandidatesError(
+              err instanceof Error ? err.message : "Failed to load agents",
+            );
+            setAssignCandidates([]);
+          }
+        } finally {
+          if (!cancelled) setCandidatesLoading(false);
+        }
+      })();
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [assignOpen, agentQuery, installer.id, installer.town]);
+
   const selectConversation = (id: string) => {
     setSelectedConversationId(id);
     const params = new URLSearchParams(searchParams.toString());
@@ -306,18 +362,18 @@ export function TeamDetail({
     }
   };
 
-  const assignAgent = async (forceTransfer = false) => {
-    const agentId = agentIdInput.trim();
-    if (!agentId) {
-      alert("Paste the agent UUID.");
+  const assignAgent = async (agentId: string, forceTransfer = false) => {
+    const cleanId = agentId.trim();
+    if (!cleanId) {
+      alert("Select an agent to assign.");
       return;
     }
-    setBusy("assign");
+    setBusy(`assign:${cleanId}`);
     try {
       const res = await fetch(`/api/admin/teams/${installer.id}/assign`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agentId, forceTransfer }),
+        body: JSON.stringify({ agentId: cleanId, forceTransfer }),
       });
       const data = (await res.json()) as { error?: string; notified?: boolean };
       if (res.status === 409 && data.error?.includes("AGENT_ALREADY_ON_TEAM")) {
@@ -326,12 +382,12 @@ export function TeamDetail({
         );
         if (!ok) return;
         setBusy(null);
-        await assignAgent(true);
+        await assignAgent(cleanId, true);
         return;
       }
       if (!res.ok) throw new Error(data.error || "Assign failed");
       setAssignOpen(false);
-      setAgentIdInput("");
+      setAgentQuery("");
       alert(
         data.notified
           ? "Assigned. Agent was notified."
@@ -408,36 +464,90 @@ export function TeamDetail({
 
       {assignOpen ? (
         <div className="rounded-md border border-blue-200 bg-blue-50/60 px-3 py-2.5">
-          <div className="text-xs font-semibold text-blue-900">
-            Assign agent to this team
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-2">
-            <input
-              value={agentIdInput}
-              onChange={(e) => setAgentIdInput(e.target.value)}
-              placeholder="Agent UUID"
-              className="h-8 min-w-[16rem] flex-1 rounded border border-blue-200 bg-white px-2 text-sm outline-none focus:border-blue-500"
-            />
-            <button
-              type="button"
-              disabled={busy === "assign"}
-              onClick={() => void assignAgent(false)}
-              className="h-8 rounded bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-            >
-              {busy === "assign" ? "Assigning…" : "Assign"}
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-blue-900">
+              Assign agent to {installer.name || "this team"}
+            </div>
             <button
               type="button"
               onClick={() => setAssignOpen(false)}
-              className="h-8 rounded border border-gray-200 bg-white px-3 text-xs text-gray-700"
+              className="h-7 rounded border border-gray-200 bg-white px-2.5 text-xs text-gray-700 hover:bg-gray-50"
             >
-              Cancel
+              Close
             </button>
           </div>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <input
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              placeholder="Search by name, phone, town, or paste UUID…"
+              className="h-8 min-w-[16rem] flex-1 rounded border border-blue-200 bg-white px-2.5 text-sm outline-none focus:border-blue-500"
+            />
+          </div>
           <p className="mt-1 text-[11px] text-blue-800/80">
-            Copy the agent id from Users. If they are already on a team, you will
-            be asked to force transfer.
+            Unassigned agents in {installer.town || "the same area"} appear first.
+            If an agent is already on another team, you will be asked to confirm transfer.
           </p>
+          {candidatesError ? (
+            <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+              {candidatesError}
+            </div>
+          ) : null}
+          <div className="mt-2 max-h-60 overflow-y-auto rounded border border-blue-100 bg-white">
+            {candidatesLoading ? (
+              <div className="px-3 py-4 text-center text-xs text-gray-500">
+                Searching agents…
+              </div>
+            ) : !assignCandidates.length ? (
+              <div className="px-3 py-4 text-center text-xs text-gray-500">
+                No matching approved agents found.
+              </div>
+            ) : (
+              assignCandidates.map((cand) => {
+                const isBusy = busy === `assign:${cand.id}`;
+                const loc =
+                  [cand.town, cand.county].filter(Boolean).join(", ") || "—";
+                return (
+                  <div
+                    key={cand.id}
+                    className="flex flex-wrap items-center gap-2 border-b border-gray-100 px-2.5 py-2 text-xs last:border-b-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-gray-900">
+                          {cand.name || "Unnamed agent"}
+                        </span>
+                        {cand.currentInstallerName ? (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            On {cand.currentInstallerName}
+                          </span>
+                        ) : (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                            Unassigned
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-gray-500">
+                        {cand.phone || "No phone"} · {loc}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void assignAgent(cand.id, false)}
+                      className="h-7 rounded bg-blue-600 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      {isBusy
+                        ? "Assigning…"
+                        : cand.currentInstallerName
+                          ? "Transfer"
+                          : "Assign"}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       ) : null}
 
