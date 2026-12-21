@@ -357,6 +357,8 @@ export function AgentsView({
                           name: a.name ?? undefined,
                           email: a.email ?? "",
                           status: a.status,
+                          is_admin: a.is_admin ?? null,
+                          is_super_admin: a.is_super_admin ?? null,
                           airtel_connect_opened: a.airtel_connect_opened === true,
                           lead_dispatch_scope: a.lead_dispatch_scope ?? "none",
                           is_installer: a.is_installer !== false,

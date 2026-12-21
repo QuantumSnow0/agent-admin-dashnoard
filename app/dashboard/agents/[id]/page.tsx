@@ -217,6 +217,12 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
             <p className="mt-0.5 truncate text-xs text-gray-500">
               {contactParts.length ? contactParts.join(" · ") : "No contact info"}
             </p>
+            <AirtelConnectRegister
+              agentId={agent.id}
+              status={agent.status}
+              isAdmin={agent.is_admin}
+              isSuperAdmin={agent.is_super_admin}
+            />
           </div>
           <div className="shrink-0 flex items-center gap-1">
             <Link
@@ -232,6 +238,8 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
                 name: agent.name ?? undefined,
                 email: agent.email ?? "",
                 status: agent.status,
+                is_admin: agent.is_admin ?? null,
+                is_super_admin: agent.is_super_admin ?? null,
                 lead_dispatch_scope: agent.lead_dispatch_scope ?? "none",
                 is_installer: agent.is_installer !== false,
                 requested_is_installer: agent.requested_is_installer ?? null,
@@ -341,8 +349,6 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
         agentId={agent.id}
         initialScope={agent.lead_dispatch_scope ?? "none"}
       />
-
-      <AirtelConnectRegister agentId={agent.id} status={agent.status} />
 
       <AgentWorkingPlaceControl
         agentId={agent.id}

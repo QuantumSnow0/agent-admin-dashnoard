@@ -25,9 +25,14 @@ import {
   Undo2,
   Inbox,
   Wrench,
+  Send,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { LEAD_DISPATCH_SCOPES } from "@/lib/dispatch/constants";
+import {
+  isAirtelConnectEligible,
+  startAirtelConnectRegistration,
+} from "@/lib/airtel-connect/extension-client";
 
 const SCOPE_LABELS: Record<string, string> = {
   both: "Airtel + Safaricom",
@@ -42,6 +47,8 @@ interface AgentActionsProps {
     name?: string;
     email: string;
     status: string;
+    is_admin?: boolean | null;
+    is_super_admin?: boolean | null;
     airtel_connect_opened?: boolean;
     lead_dispatch_scope?: string;
     is_installer?: boolean;
@@ -243,6 +250,19 @@ export function AgentActions({ agent }: AgentActionsProps) {
       router.refresh();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Could not update Airtel Connect status");
+    } finally {
+      setLoading(false);
+      setActionLoading(null);
+    }
+  };
+
+  const handleRegisterAirtelConnect = async () => {
+    if (loading) return;
+    setActionLoading("connect_register");
+    setLoading(true);
+    try {
+      const result = await startAirtelConnectRegistration(agent.id);
+      if (!result.ok) alert(result.error);
     } finally {
       setLoading(false);
       setActionLoading(null);
@@ -486,6 +506,18 @@ export function AgentActions({ agent }: AgentActionsProps) {
         <DropdownMenuLabel className="text-xs font-normal text-gray-500">
           Airtel Connect app
         </DropdownMenuLabel>
+        {isAirtelConnectEligible(agent) ? (
+          <DropdownMenuItem
+            onClick={() => void handleRegisterAirtelConnect()}
+            disabled={loading}
+            className="text-red-700 focus:text-red-700"
+          >
+            <Send className="mr-2 h-4 w-4" />
+            {actionLoading === "connect_register"
+              ? "Sending…"
+              : "Register on Airtel Connect"}
+          </DropdownMenuItem>
+        ) : null}
         {connectOpened ? (
           <DropdownMenuItem
             onClick={() => void handleAirtelConnect(false)}
