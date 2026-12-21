@@ -12,6 +12,7 @@ export async function notifyAgentAirtelConnectOpened(
   service: SupabaseClient,
   agentId: string,
   agentName?: string | null,
+  extraMetadata?: Record<string, unknown>,
 ): Promise<{ notified: boolean; error?: string }> {
   const firstName = agentName?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
@@ -55,6 +56,7 @@ export async function notifyAgentAirtelConnectOpened(
         orderIdRequired: true,
         orderIdHint:
           "Add the Airtel Connect Order ID in WAM Apps after KYC — required for installation and payment.",
+        ...extraMetadata,
       },
     })
     .select("id, agent_id, type, title, message, related_id, metadata")

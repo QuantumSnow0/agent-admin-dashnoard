@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { LogOut, User } from "lucide-react";
 import { NavLink } from "@/components/dashboard/nav-link";
+import { AirtelConnectCompletionSync } from "@/components/agents/airtel-connect-completion-sync";
 import Image from "next/image";
 
 export default async function DashboardLayout({
@@ -151,6 +152,7 @@ export default async function DashboardLayout({
       <div className="ml-64">
         <main className="p-8">{children}</main>
       </div>
+      <AirtelConnectCompletionSync />
     </div>
   );
 }

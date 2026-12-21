@@ -29,6 +29,7 @@ export type ExtensionMessage = {
   error?: string;
   code?: string;
   version?: string;
+  completions?: unknown[];
 };
 
 /** The parts of `window` the bridge uses; a fake can be passed in tests. */
@@ -156,4 +157,125 @@ export async function startAirtelConnectRegistration(
   if (!result) return { ok: false, code: "NO_RESPONSE", error: EXTENSION_NO_RESPONSE_MESSAGE };
   if (!result.ok) return { ok: false, code: "REJECTED", error: result.error ?? "The extension rejected the request." };
   return { ok: true, issues: payload.issues };
+}
+
+/* ------------------------------------------------------------------------------
+ * Completions: Airtel registrations the extension confirmed. The dashboard pulls
+ * them from the extension, records each with the administrator's WAM session
+ * (POST /api/admin/airtel-connect/completion) and reports the result back so
+ * the extension stops offering it. The server is idempotent, so a completion
+ * seen twice (two tabs, a retry) is recorded and notified once.
+ * --------------------------------------------------------------------------- */
+
+export type AirtelConnectCompletion = {
+  id: string;
+  requestId: string;
+  agentId: string;
+  agentName?: string;
+  msisdn: string;
+  outcome: "completed" | "completed_existing_user";
+  evidence?: Record<string, unknown> | null;
+};
+
+export type CompletionSyncResult = {
+  completion: AirtelConnectCompletion;
+  status: "recorded" | "already_completed" | "rejected" | "error";
+  detail: string;
+  notified: boolean;
+  /** WAM rejected the request because the administrator's session ended. */
+  signedOut?: boolean;
+};
+
+function isCompletion(value: unknown): value is AirtelConnectCompletion {
+  const c = value as AirtelConnectCompletion | null;
+  return Boolean(
+    c &&
+      typeof c.id === "string" &&
+      typeof c.requestId === "string" &&
+      typeof c.agentId === "string" &&
+      typeof c.msisdn === "string" &&
+      (c.outcome === "completed" || c.outcome === "completed_existing_user"),
+  );
+}
+
+async function recordCompletion(fetchImpl: typeof fetch, c: AirtelConnectCompletion): Promise<Omit<CompletionSyncResult, "completion">> {
+  let res: Response;
+  try {
+    res = await fetchImpl("/api/admin/airtel-connect/completion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        completionId: c.id,
+        requestId: c.requestId,
+        agentId: c.agentId,
+        msisdn: c.msisdn,
+        outcome: c.outcome,
+        evidence: c.evidence ?? {},
+      }),
+    });
+  } catch {
+    return { status: "error", detail: "Could not reach the WAM server; will retry.", notified: false };
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    result?: { status?: string; notified?: boolean; notifyError?: string };
+    error?: string;
+    code?: string;
+  };
+  if (res.ok && (data.result?.status === "recorded" || data.result?.status === "already_completed")) {
+    return { status: data.result.status, detail: data.result.notifyError ?? "", notified: data.result.notified === true };
+  }
+  if (res.status === 401) {
+    return { status: "error", detail: "Sign in to WAM to record this registration.", notified: false, signedOut: true };
+  }
+  // Only the completion route's own refusals (which carry a code) are final; a bare 404 means the route is not deployed yet.
+  if ((res.status === 400 || res.status === 404 || res.status === 409) && typeof data.code === "string") {
+    return { status: "rejected", detail: data.error ?? `Rejected (HTTP ${res.status}).`, notified: false };
+  }
+  return { status: "error", detail: data.error ?? `WAM error (HTTP ${res.status}); will retry.`, notified: false };
+}
+
+/**
+ * Listens for completions from the extension. Call pull() to ask for queued
+ * ones; stop() removes the listener.
+ */
+export function startCompletionSync(
+  win: BridgeWindow,
+  deps: { fetchImpl?: typeof fetch; onResult?: (result: CompletionSyncResult) => void } = {},
+): { pull: () => void; stop: () => void } {
+  const fetchImpl = deps.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  const inFlight = new Set<string>();
+  const settled = new Set<string>();
+
+  const handle = async (completion: AirtelConnectCompletion) => {
+    if (inFlight.has(completion.id) || settled.has(completion.id)) return;
+    inFlight.add(completion.id);
+    try {
+      const outcome = await recordCompletion(fetchImpl, completion);
+      if (outcome.status !== "error") settled.add(completion.id);
+      win.postMessage(
+        {
+          source: AIRTEL_CONNECT_PAGE_SOURCE,
+          type: "WAM_AC_COMPLETION_RESULT",
+          id: completion.id,
+          status: outcome.status,
+          detail: outcome.detail,
+          notified: outcome.notified,
+        },
+        win.location.origin,
+      );
+      deps.onResult?.({ completion, ...outcome });
+    } finally {
+      inFlight.delete(completion.id);
+    }
+  };
+
+  const stop = onExtensionMessage(win, (data) => {
+    if (data.type !== "WAM_AC_COMPLETIONS" || !Array.isArray(data.completions)) return;
+    for (const c of data.completions) if (isCompletion(c)) void handle(c);
+  });
+
+  return {
+    pull: () => win.postMessage({ source: AIRTEL_CONNECT_PAGE_SOURCE, type: "WAM_AC_PULL_COMPLETIONS" }, win.location.origin),
+    stop,
+  };
 }
