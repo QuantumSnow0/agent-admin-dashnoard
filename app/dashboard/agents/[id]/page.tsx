@@ -9,6 +9,7 @@ import { AgentWorkRoleReview } from "@/components/agents/agent-work-role-review"
 import { AgentDispatchScopeControl } from "@/components/agents/agent-dispatch-scope";
 import { AgentFallbackDispatchControl } from "@/components/agents/agent-fallback-dispatch";
 import { AgentWorkingPlaceControl } from "@/components/agents/agent-working-place";
+import { AirtelConnectRegister } from "@/components/agents/airtel-connect-register";
 import { AgentCoverageZonesControl } from "@/components/agents/agent-coverage-zones";
 import { AgentServiceRadiusControl } from "@/components/agents/agent-service-radius";
 import { AgentRatingStars } from "@/components/agents/agent-rating-stars";
@@ -340,6 +341,8 @@ export default async function AgentProfilePage({ params }: AgentProfilePageProps
         agentId={agent.id}
         initialScope={agent.lead_dispatch_scope ?? "none"}
       />
+
+      <AirtelConnectRegister agentId={agent.id} status={agent.status} />
 
       <AgentWorkingPlaceControl
         agentId={agent.id}
