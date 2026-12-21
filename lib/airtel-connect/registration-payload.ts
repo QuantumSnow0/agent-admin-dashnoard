@@ -67,7 +67,7 @@ type AgentRow = {
   airtel_connect_opened: boolean | null;
 };
 
-type ClusterRow = {
+export type ClusterRow = {
   town: string;
   town_key: string;
   cluster_hbb: string;
@@ -129,15 +129,28 @@ async function loadTownOptions(service: SupabaseClient): Promise<{
     };
   }
 
+  return {
+    available: rows.length > 0,
+    sourceVersion: [...versions][0] ?? null,
+    options: groupTownClusters(rows),
+    error: rows.length > 0 ? null : "The HBB cluster mapping table is empty.",
+  };
+}
+
+/**
+ * Groups mapping rows (already in spreadsheet order) by town. Each town keeps its
+ * CLUSTER_HBB values once, in order of first appearance.
+ */
+export function groupTownClusters(rows: ClusterRow[]): TownClusterOption[] {
   const byTown = new Map<string, { town: string; clusters: string[] }>();
   for (const row of rows) {
     const entry = byTown.get(row.town_key) ?? { town: row.town.trim(), clusters: [] };
     const cluster = row.cluster_hbb.trim();
-    if (!entry.clusters.includes(cluster)) entry.clusters.push(cluster);
+    if (cluster && !entry.clusters.includes(cluster)) entry.clusters.push(cluster);
     byTown.set(row.town_key, entry);
   }
 
-  const options = [...byTown.entries()]
+  return [...byTown.entries()]
     .map(([key, entry]) => ({
       town: entry.town,
       townKey: key,
@@ -145,39 +158,15 @@ async function loadTownOptions(service: SupabaseClient): Promise<{
       selectionMode: MULTI_SELECT_TOWN_KEYS.has(key) ? ("select" as const) : ("all" as const),
     }))
     .sort((a, b) => a.town.localeCompare(b.town));
-
-  return {
-    available: rows.length > 0,
-    sourceVersion: [...versions][0] ?? null,
-    options,
-    error: rows.length > 0 ? null : "The HBB cluster mapping table is empty.",
-  };
 }
 
-function resolveAddress(agent: AgentRow) {
-  const area = (agent.area ?? "").trim();
-  const town = (agent.town ?? "").trim();
-
-  if (!area) {
-    return {
-      value: "",
-      source: "No area recorded for this agent",
-      needsReview: true,
-      reason: "No reliable address on file. Enter the address manually after confirming it with the agent.",
-    };
-  }
-
-  const value =
-    town && area.toUpperCase() !== town.toUpperCase() ? `${area}, ${town}` : area;
-
-  return {
-    value,
-    source: "Agent's registered area and town",
-    needsReview: true,
-    reason:
-      "This is the area the agent entered at registration, not a verified street address. Confirm before saving.",
-  };
-}
+/** Airtel's Address field is left blank; the key stays for extension compatibility. */
+const BLANK_ADDRESS = {
+  value: "",
+  source: "",
+  needsReview: false,
+  reason: null,
+} as const;
 
 export async function buildAirtelConnectRegistrationPayload(
   service: SupabaseClient,
@@ -215,13 +204,6 @@ export async function buildAirtelConnectRegistrationPayload(
 
   const msisdn = toAirtelConnectMsisdn(agent.airtel_phone);
   if (!msisdn.ok) issues.push({ field: "msisdn", severity: "error", message: msisdn.reason });
-
-  const address = resolveAddress(agent);
-  issues.push({
-    field: "address",
-    severity: address.value ? "warning" : "error",
-    message: address.reason,
-  });
 
   if (agent.airtel_connect_opened) {
     issues.push({
@@ -273,7 +255,7 @@ export async function buildAirtelConnectRegistrationPayload(
       name,
       email,
       msisdn,
-      address,
+      address: { ...BLANK_ADDRESS },
       genderDefault: "Male",
     },
     location: {
